@@ -771,4 +771,835 @@ function simpanFotoKeDrive(base64Data, empId, fullName, type, dateStr) {
 
                 const savedConfig = localStorage.getItem(STORAGE_KEYS.CONFIG);
                 if (savedConfig) {
-// ... existing code ... -->
+                    const parsed = JSON.parse(savedConfig);
+                    appState.config = { ...DEFAULT_SYSTEM_CONFIG, ...parsed };
+                    if (DEFAULT_SYSTEM_CONFIG.gsheetUrl && !parsed.gsheetUrl) {
+                        appState.config.gsheetUrl = DEFAULT_SYSTEM_CONFIG.gsheetUrl;
+                    }
+                }
+
+                // Cek Magic Link URL parameter (?api=...&lat=...&lng=...&rad=...&in=...&out=...)
+                const params = new URLSearchParams(window.location.search);
+                if (params.has('api')) {
+                    appState.config.gsheetUrl = decodeURIComponent(params.get('api'));
+                    if (params.has('lat')) appState.config.officeLat = parseFloat(params.get('lat'));
+                    if (params.has('lng')) appState.config.officeLng = parseFloat(params.get('lng'));
+                    if (params.has('rad')) appState.config.radiusMeter = parseInt(params.get('rad'), 10);
+                    if (params.has('in')) appState.config.shiftStart = params.get('in');
+                    if (params.has('out')) appState.config.shiftEnd = params.get('out');
+                    localStorage.setItem(STORAGE_KEYS.CONFIG, JSON.stringify(appState.config));
+                }
+
+                const savedLogs = localStorage.getItem(STORAGE_KEYS.LOGS);
+                if (savedLogs) appState.logs = JSON.parse(savedLogs);
+
+                // Populate Settings Inputs
+                document.getElementById('gsheet-url').value = appState.config.gsheetUrl || '';
+                document.getElementById('cfg-lat').value = appState.config.officeLat;
+                document.getElementById('cfg-lng').value = appState.config.officeLng;
+                document.getElementById('cfg-radius').value = appState.config.radiusMeter;
+                document.getElementById('cfg-start').value = appState.config.shiftStart;
+                document.getElementById('cfg-end').value = appState.config.shiftEnd;
+            } catch (e) {
+                console.error('Error loading localStorage:', e);
+            }
+        }
+
+        function saveLogsToStorage() {
+            try {
+                const trimmed = appState.logs.slice(0, 60);
+                localStorage.setItem(STORAGE_KEYS.LOGS, JSON.stringify(trimmed));
+            } catch (e) {
+                const lightLogs = appState.logs.slice(0, 30).map(item => ({ ...item, photo: '' }));
+                localStorage.setItem(STORAGE_KEYS.LOGS, JSON.stringify(lightLogs));
+            }
+        }
+
+        // ==========================================
+        // 3. LIVE CLOCK & DATE (ASIA/JAKARTA)
+        // ==========================================
+        function getJakartaDateTimeParts() {
+            const now = new Date();
+            const dateFmt = new Intl.DateTimeFormat('en-CA', {
+                timeZone: 'Asia/Jakarta',
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit'
+            }).format(now);
+
+            const timeFmt = new Intl.DateTimeFormat('en-GB', {
+                timeZone: 'Asia/Jakarta',
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+                hour12: false
+            }).format(now);
+
+            const displayDate = new Intl.DateTimeFormat('id-ID', {
+                timeZone: 'Asia/Jakarta',
+                weekday: 'long',
+                day: 'numeric',
+                month: 'long',
+                year: 'numeric'
+            }).format(now);
+
+            return { isoDate: dateFmt, timeStr: timeFmt, displayDate };
+        }
+
+        function initLiveClock() {
+            const updateClock = () => {
+                const { timeStr, displayDate } = getJakartaDateTimeParts();
+                document.getElementById('live-date').textContent = displayDate;
+                document.getElementById('live-clock').innerHTML = `${timeStr} <span class="text-sm font-semibold text-slate-400">WIB</span>`;
+            };
+            updateClock();
+            setInterval(updateClock, 1000);
+        }
+
+        // ==========================================
+        // 4. GEOLOCATION & MINI MAP (LEAFLET)
+        // ==========================================
+        function initMap() {
+            const lat = parseFloat(appState.config.officeLat) || -6.2088;
+            const lng = parseFloat(appState.config.officeLng) || 106.8456;
+            const radius = parseFloat(appState.config.radiusMeter) || 150;
+
+            appState.map = L.map('mini-map', { zoomControl: false, attributionControl: false }).setView([lat, lng], 16);
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(appState.map);
+
+            appState.officeCircle = L.circle([lat, lng], {
+                color: '#3b49df',
+                fillColor: '#3b49df',
+                fillOpacity: 0.15,
+                radius: radius
+            }).addTo(appState.map);
+
+            appState.userMarker = L.marker([lat, lng]).addTo(appState.map);
+        }
+
+        function calculateDistanceMeters(lat1, lon1, lat2, lon2) {
+            const R = 6371e3;
+            const p1 = lat1 * Math.PI / 180;
+            const p2 = lat2 * Math.PI / 180;
+            const dp = (lat2 - lat1) * Math.PI / 180;
+            const dl = (lon2 - lon1) * Math.PI / 180;
+            const a = Math.sin(dp / 2) * Math.sin(dp / 2) +
+                      Math.cos(p1) * Math.cos(p2) *
+                      Math.sin(dl / 2) * Math.sin(dl / 2);
+            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+            return Math.round(R * c);
+        }
+
+        async function reverseGeocode(lat, lng) {
+            try {
+                const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}`);
+                if (!res.ok) throw new Error('Geocoding failed');
+                const data = await res.json();
+                const addr = data.display_name || `${lat.toFixed(6)}, ${lng.toFixed(6)}`;
+                appState.gps.address = addr;
+                document.getElementById('gps-address-input').value = addr;
+            } catch (e) {
+                const fallbackAddr = `Koordinat (${lat.toFixed(6)}, ${lng.toFixed(6)})`;
+                appState.gps.address = fallbackAddr;
+                document.getElementById('gps-address-input').value = fallbackAddr;
+            }
+        }
+
+        function refreshLocation() {
+            const accEl = document.getElementById('gps-accuracy');
+            accEl.textContent = 'Mendeteksi titik koordinat GPS...';
+
+            if (!navigator.geolocation) {
+                accEl.textContent = 'Browser tidak mendukung GPS';
+                showToast('Browser Anda tidak mendukung akses GPS.', 'error');
+                return;
+            }
+
+            navigator.geolocation.getCurrentPosition(
+                (pos) => {
+                    const lat = pos.coords.latitude;
+                    const lng = pos.coords.longitude;
+                    const acc = Math.round(pos.coords.accuracy);
+
+                    const offLat = parseFloat(appState.config.officeLat);
+                    const offLng = parseFloat(appState.config.officeLng);
+                    const rad = parseFloat(appState.config.radiusMeter) || 150;
+                    const dist = calculateDistanceMeters(lat, lng, offLat, offLng);
+                    const inRad = dist <= rad;
+
+                    appState.gps = {
+                        ...appState.gps,
+                        lat,
+                        lng,
+                        accuracy: acc,
+                        distance: dist,
+                        inRadius: inRad
+                    };
+
+                    accEl.textContent = `Akurasi GPS: ±${acc} meter`;
+                    document.getElementById('gps-coords').textContent = `Coordinate: ${lat.toFixed(6)}, ${lng.toFixed(6)}`;
+
+                    const badge = document.getElementById('radius-badge');
+                    if (inRad) {
+                        badge.className = 'shrink-0 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200';
+                        badge.textContent = `Dalam Area (${dist}m)`;
+                    } else {
+                        badge.className = 'shrink-0 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200';
+                        badge.textContent = `Di Luar Area (${dist}m)`;
+                    }
+
+                    if (appState.map && appState.userMarker) {
+                        appState.userMarker.setLatLng([lat, lng]);
+                        appState.map.setView([lat, lng], 16);
+                    }
+
+                    reverseGeocode(lat, lng);
+                },
+                (err) => {
+                    accEl.textContent = 'Gagal mengakses GPS (Aktifkan izin lokasi)';
+                    showToast('Izin lokasi ditolak atau GPS tidak aktif.', 'error');
+                },
+                { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
+            );
+        }
+
+        // ==========================================
+        // 5. EMPLOYEE PROFILE & PIN VERIFICATION
+        // ==========================================
+        function openProfileModal() {
+            document.getElementById('input-nik').value = appState.profile.employeeId || '';
+            document.getElementById('input-pin').value = appState.profile.pin || '';
+            document.getElementById('profile-modal').classList.remove('hidden');
+        }
+
+        function closeProfileModal() {
+            document.getElementById('profile-modal').classList.add('hidden');
+        }
+
+        async function saveEmployeeProfile() {
+            const empId = document.getElementById('input-nik').value.trim();
+            const pin = document.getElementById('input-pin').value.trim();
+
+            if (!empId || !pin) {
+                showToast('Employee ID dan PIN wajib diisi.', 'error');
+                return;
+            }
+
+            const btn = document.getElementById('btn-verify-login');
+            const origHtml = btn.innerHTML;
+            btn.disabled = true;
+            btn.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i><span>Memverifikasi Akun...</span>`;
+            lucide.createIcons();
+
+            try {
+                if (appState.config.gsheetUrl) {
+                    const response = await fetch(appState.config.gsheetUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                        body: JSON.stringify({
+                            action: 'verify_login',
+                            employeeId: empId,
+                            pin: pin
+                        })
+                    });
+
+                    const result = await response.json();
+                    if (result.status === 'success' && result.employee) {
+                        appState.profile = {
+                            employeeId: String(result.employee.employeeId),
+                            pin: pin,
+                            fullName: result.employee.fullName,
+                            organization: result.employee.organization,
+                            jobPosition: result.employee.jobPosition,
+                            verified: true
+                        };
+                        localStorage.setItem(STORAGE_KEYS.PROFILE, JSON.stringify(appState.profile));
+                        renderAllUI();
+                        closeProfileModal();
+                        showToast(`Selamat datang, ${appState.profile.fullName}!`, 'success');
+                    } else {
+                        showToast(result.message || 'Employee ID atau PIN tidak valid.', 'error');
+                    }
+                } else {
+                    // Mode offline/demo jika URL Web App belum dipasang
+                    appState.profile = {
+                        employeeId: empId,
+                        pin: pin,
+                        fullName: `Karyawan (${empId})`,
+                        organization: 'General',
+                        jobPosition: 'Staff',
+                        verified: true
+                    };
+                    localStorage.setItem(STORAGE_KEYS.PROFILE, JSON.stringify(appState.profile));
+                    renderAllUI();
+                    closeProfileModal();
+                    showToast('Login lokal berhasil (URL Google Sheets belum dihubungkan).', 'info');
+                }
+            } catch (err) {
+                showToast('Gagal terhubung ke server verifikasi. Periksa koneksi internet.', 'error');
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = origHtml;
+                lucide.createIcons();
+            }
+        }
+
+        // ==========================================
+        // 6. ATTENDANCE WORKFLOW & CAMERA SELFIE
+        // ==========================================
+        function selectWorkMode(mode) {
+            appState.workMode = mode;
+            document.querySelectorAll('.mode-btn').forEach(btn => {
+                if (btn.dataset.mode === mode) {
+                    btn.className = 'mode-btn py-2 px-2 rounded-xl border-2 border-talenta-500 bg-indigo-50/70 text-talenta-700 font-semibold text-xs flex flex-col items-center gap-1 transition';
+                } else {
+                    btn.className = 'mode-btn py-2 px-2 rounded-xl border border-slate-200 bg-white text-slate-600 font-medium text-xs flex flex-col items-center gap-1 transition hover:bg-slate-50';
+                }
+            });
+        }
+
+        function initiateAttendance(actionType) {
+            if (!appState.profile.verified || !appState.profile.employeeId) {
+                showToast('Silakan login dengan Employee ID & PIN terlebih dahulu.', 'error');
+                openProfileModal();
+                return;
+            }
+
+            if (appState.gps.lat === null || appState.gps.lng === null) {
+                showToast('Lokasi GPS belum terdeteksi. Klik Refresh pada kartu lokasi.', 'error');
+                refreshLocation();
+                return;
+            }
+
+            appState.currentAction = actionType;
+            appState.capturedPhoto = null;
+
+            const badge = document.getElementById('cam-action-badge');
+            badge.textContent = actionType.toUpperCase();
+            badge.className = actionType === 'Clock In'
+                ? 'px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-talenta-500 text-white'
+                : 'px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-600 text-white';
+
+            openCameraModal();
+        }
+
+        async function openCameraModal() {
+            const modal = document.getElementById('camera-modal');
+            const video = document.getElementById('camera-video');
+            const canvas = document.getElementById('camera-canvas');
+            const fallback = document.getElementById('camera-fallback');
+            const guide = document.getElementById('face-guide');
+
+            modal.classList.remove('hidden');
+            video.classList.remove('hidden');
+            canvas.classList.add('hidden');
+            fallback.classList.add('hidden');
+            guide.classList.remove('hidden');
+            document.getElementById('cam-controls-capture').classList.remove('hidden');
+            document.getElementById('cam-controls-confirm').classList.add('hidden');
+
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+                    audio: false
+                });
+                appState.videoStream = stream;
+                video.srcObject = stream;
+            } catch (err) {
+                video.classList.add('hidden');
+                guide.classList.add('hidden');
+                fallback.classList.remove('hidden');
+                document.getElementById('cam-controls-capture').classList.add('hidden');
+            }
+        }
+
+        function stopCameraStream() {
+            if (appState.videoStream) {
+                appState.videoStream.getTracks().forEach(track => track.stop());
+                appState.videoStream = null;
+            }
+        }
+
+        function closeCameraModal() {
+            stopCameraStream();
+            document.getElementById('camera-modal').classList.add('hidden');
+        }
+
+        function capturePhoto() {
+            const video = document.getElementById('camera-video');
+            const canvas = document.getElementById('camera-canvas');
+            if (!video.videoWidth) return;
+
+            const maxW = 480;
+            const scale = maxW / video.videoWidth;
+            canvas.width = maxW;
+            canvas.height = Math.round(video.videoHeight * scale);
+
+            const ctx = canvas.getContext('2d');
+            ctx.translate(canvas.width, 0);
+            ctx.scale(-1, 1);
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+            appState.capturedPhoto = canvas.toDataURL('image/jpeg', 0.72);
+            stopCameraStream();
+
+            video.classList.add('hidden');
+            document.getElementById('face-guide').classList.add('hidden');
+            canvas.classList.remove('hidden');
+            document.getElementById('cam-controls-capture').classList.add('hidden');
+            document.getElementById('cam-controls-confirm').classList.remove('hidden');
+        }
+
+        function retakePhoto() {
+            appState.capturedPhoto = null;
+            openCameraModal();
+        }
+
+        function handleFallbackPhoto(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = function (e) {
+                const img = new Image();
+                img.onload = function () {
+                    const canvas = document.getElementById('camera-canvas');
+                    const maxW = 480;
+                    const scale = maxW / img.width;
+                    canvas.width = maxW;
+                    canvas.height = Math.round(img.height * scale);
+                    const ctx = canvas.getContext('2d');
+                    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                    appState.capturedPhoto = canvas.toDataURL('image/jpeg', 0.72);
+
+                    document.getElementById('camera-fallback').classList.add('hidden');
+                    canvas.classList.remove('hidden');
+                    document.getElementById('cam-controls-confirm').classList.remove('hidden');
+                };
+                img.src = e.target.result;
+            };
+            reader.readAsDataURL(file);
+        }
+
+        function evaluatePunctuality(type, timeStr) {
+            const currentMins = parseInt(timeStr.split(':')[0], 10) * 60 + parseInt(timeStr.split(':')[1], 10);
+            if (type === 'Clock In') {
+                const [sh, sm] = (appState.config.shiftStart || '08:00').split(':').map(Number);
+                const startMins = sh * 60 + sm;
+                return currentMins <= startMins ? 'Tepat Waktu' : 'Terlambat';
+            } else {
+                const [eh, em] = (appState.config.shiftEnd || '17:00').split(':').map(Number);
+                const endMins = eh * 60 + em;
+                return currentMins >= endMins ? 'Pulang Normal' : 'Pulang Awal';
+            }
+        }
+
+        async function submitAttendance() {
+            if (!appState.capturedPhoto) {
+                showToast('Foto selfie wajib diambil sebelum mengirim absensi.', 'error');
+                return;
+            }
+
+            const btn = document.getElementById('btn-submit-attendance');
+            const origHtml = btn.innerHTML;
+            btn.disabled = true;
+            btn.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i><span>Mengirim...</span>`;
+            lucide.createIcons();
+
+            const { isoDate, timeStr } = getJakartaDateTimeParts();
+            const punctuality = evaluatePunctuality(appState.currentAction, timeStr);
+            const addressInput = document.getElementById('gps-address-input').value.trim() || appState.gps.address;
+            const coordStr = `${appState.gps.lat.toFixed(6)}, ${appState.gps.lng.toFixed(6)}`;
+            const rawNote = document.getElementById('attendance-note').value.trim();
+            const descriptionStr = `[${punctuality}] [${appState.workMode}]${rawNote ? ' ' + rawNote : ''}`;
+
+            const payload = {
+                action: 'submit_attendance',
+                date: isoDate,
+                checkTime: timeStr,
+                type: appState.currentAction,
+                employeeId: appState.profile.employeeId,
+                pin: appState.profile.pin,
+                fullName: appState.profile.fullName,
+                organization: appState.profile.organization,
+                jobPosition: appState.profile.jobPosition,
+                locationAddress: addressInput,
+                locationCoordinate: coordStr,
+                description: descriptionStr,
+                photo: appState.capturedPhoto
+            };
+
+            let synced = false;
+            let photoUrl = '';
+
+            if (appState.config.gsheetUrl) {
+                try {
+                    const res = await fetch(appState.config.gsheetUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                        body: JSON.stringify(payload)
+                    });
+                    const result = await res.json();
+                    if (result.status === 'success') {
+                        synced = true;
+                        photoUrl = result.photoUrl || '';
+                    } else if (result.status === 'unauthorized') {
+                        showToast(result.message || 'PIN atau Employee ID ditolak server.', 'error');
+                        btn.disabled = false;
+                        btn.innerHTML = origHtml;
+                        lucide.createIcons();
+                        return;
+                    }
+                } catch (e) {
+                    console.warn('Gagal sync ke Google Sheets, menyimpan secara lokal:', e);
+                }
+            }
+
+            const newLog = {
+                id: Date.now(),
+                date: isoDate,
+                checkTime: timeStr,
+                type: appState.currentAction,
+                employeeId: appState.profile.employeeId,
+                fullName: appState.profile.fullName,
+                organization: appState.profile.organization,
+                jobPosition: appState.profile.jobPosition,
+                locationAddress: addressInput,
+                locationCoordinate: coordStr,
+                description: descriptionStr,
+                punctuality,
+                workMode: appState.workMode,
+                photo: appState.capturedPhoto,
+                photoUrl,
+                synced
+            };
+
+            appState.logs.unshift(newLog);
+            saveLogsToStorage();
+            document.getElementById('attendance-note').value = '';
+
+            btn.disabled = false;
+            btn.innerHTML = origHtml;
+            lucide.createIcons();
+            closeCameraModal();
+            renderAllUI();
+
+            if (synced) {
+                showToast(`${appState.currentAction} berhasil & tersimpan ke Google Sheets!`, 'success');
+            } else {
+                showToast(`${appState.currentAction} tersimpan di perangkat (Mode Lokal).`, 'info');
+            }
+        }
+
+        // ==========================================
+        // 7. UI RENDERING, TABS & HISTORY
+        // ==========================================
+        function switchTab(tabName) {
+            ['home', 'history', 'settings'].forEach(t => {
+                document.getElementById(`tab-${t}`).classList.add('hidden');
+                const navBtn = document.getElementById(`nav-${t}`);
+                navBtn.className = 'nav-btn flex flex-col items-center gap-1 py-1 px-3 text-slate-400 hover:text-slate-600 font-medium';
+            });
+            document.getElementById(`tab-${tabName}`).classList.remove('hidden');
+            const activeNav = document.getElementById(`nav-${tabName}`);
+            activeNav.className = 'nav-btn flex flex-col items-center gap-1 py-1 px-3 text-talenta-600 font-semibold';
+
+            if (tabName === 'home' && appState.map) {
+                setTimeout(() => appState.map.invalidateSize(), 150);
+            }
+        }
+
+        function renderAllUI() {
+            // Update Header Profile
+            const nameEl = document.getElementById('display-emp-name');
+            const metaEl = document.getElementById('display-emp-meta');
+            const posEl = document.getElementById('display-emp-pos');
+            const avatarEl = document.getElementById('emp-avatar');
+
+            if (appState.profile.verified && appState.profile.fullName) {
+                nameEl.textContent = appState.profile.fullName;
+                metaEl.textContent = `ID: ${appState.profile.employeeId} • ${appState.profile.organization}`;
+                posEl.textContent = `${appState.profile.jobPosition}`;
+                const initials = appState.profile.fullName.split(' ').slice(0, 2).map(n => n[0]).join('').toUpperCase();
+                avatarEl.textContent = initials || 'KR';
+            } else {
+                nameEl.textContent = 'Klik Ikon Kunci untuk Login';
+                metaEl.textContent = 'ID: - • Organization: -';
+                posEl.textContent = 'Job Position: -';
+                avatarEl.textContent = 'KR';
+            }
+
+            // Update Google Sheets Status Badge
+            const dot = document.getElementById('gsheet-dot');
+            const statusText = document.getElementById('gsheet-status-text');
+            if (appState.config.gsheetUrl) {
+                dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+                statusText.textContent = 'Terhubung Sheets';
+            } else {
+                dot.className = 'w-2 h-2 rounded-full bg-amber-400 animate-pulse';
+                statusText.textContent = 'Lokal / Belum Sync';
+            }
+
+            // Update Shift Display
+            document.getElementById('display-shift').textContent = `Office Hour (${appState.config.shiftStart} - ${appState.config.shiftEnd})`;
+
+            // Update Today's Summary
+            const { isoDate } = getJakartaDateTimeParts();
+            const todayLogs = appState.logs.filter(l => l.date === isoDate && (!appState.profile.employeeId || l.employeeId === appState.profile.employeeId));
+            const clockInLog = [...todayLogs].reverse().find(l => l.type === 'Clock In');
+            const clockOutLog = todayLogs.find(l => l.type === 'Clock Out');
+
+            const todayBadge = document.getElementById('today-attendance-badge');
+            if (clockInLog) {
+                document.getElementById('today-clock-in').textContent = clockInLog.checkTime.slice(0, 5);
+                document.getElementById('today-clock-in-status').textContent = `${clockInLog.punctuality} (${clockInLog.workMode})`;
+                todayBadge.className = 'inline-flex items-center gap-1 font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md mt-0.5';
+                todayBadge.textContent = clockOutLog ? 'Selesai Bekerja' : 'Sudah Clock In';
+            } else {
+                document.getElementById('today-clock-in').textContent = '--:--';
+                document.getElementById('today-clock-in-status').textContent = 'Menunggu absen masuk';
+                todayBadge.className = 'inline-flex items-center gap-1 font-semibold text-amber-600 bg-amber-50 px-2 py-0.5 rounded-md mt-0.5';
+                todayBadge.textContent = 'Belum Clock In';
+            }
+
+            if (clockOutLog) {
+                document.getElementById('today-clock-out').textContent = clockOutLog.checkTime.slice(0, 5);
+                document.getElementById('today-clock-out-status').textContent = `${clockOutLog.punctuality} (${clockOutLog.workMode})`;
+            } else {
+                document.getElementById('today-clock-out').textContent = '--:--';
+                document.getElementById('today-clock-out-status').textContent = 'Menunggu absen pulang';
+            }
+
+            // Render History List & Stats
+            const total = appState.logs.length;
+            const ontime = appState.logs.filter(l => l.punctuality === 'Tepat Waktu').length;
+            const late = appState.logs.filter(l => l.punctuality === 'Terlambat').length;
+
+            document.getElementById('stat-total').textContent = total;
+            document.getElementById('stat-ontime').textContent = ontime;
+            document.getElementById('stat-late').textContent = late;
+
+            const listEl = document.getElementById('attendance-list');
+            if (total === 0) {
+                listEl.innerHTML = `
+                    <div class="text-center py-8 text-slate-400 text-xs">
+                        <i data-lucide="inbox" class="w-8 h-8 mx-auto mb-2 opacity-40"></i>
+                        <p>Belum ada riwayat absensi tersimpan di perangkat ini.</p>
+                    </div>`;
+            } else {
+                listEl.innerHTML = appState.logs.map((item, idx) => {
+                    const isClockIn = item.type === 'Clock In';
+                    const badgeClass = isClockIn ? 'bg-indigo-50 text-talenta-700' : 'bg-rose-50 text-rose-700';
+                    const syncIcon = item.synced
+                        ? `<span class="text-[10px] text-emerald-600 font-semibold flex items-center gap-0.5"><i data-lucide="check-check" class="w-3 h-3"></i> Sheets</span>`
+                        : `<span class="text-[10px] text-amber-600 font-semibold">Lokal</span>`;
+
+                    return `
+                        <div onclick="openDetailModal(${idx})" class="cursor-pointer p-3 rounded-xl border border-slate-100 bg-slate-50/60 hover:bg-slate-100/70 transition flex items-center justify-between gap-3">
+                            <div class="flex items-center gap-3 min-w-0">
+                                <div class="w-10 h-10 rounded-xl bg-slate-200 overflow-hidden shrink-0 flex items-center justify-center">
+                                    ${item.photo ? `<img src="${item.photo}" class="w-full h-full object-cover">` : `<i data-lucide="user" class="w-4 h-4 text-slate-400"></i>`}
+                                </div>
+                                <div class="min-w-0">
+                                    <div class="flex items-center gap-1.5">
+                                        <span class="px-2 py-0.5 rounded text-[10px] font-bold ${badgeClass}">${item.type}</span>
+                                        <span class="font-display font-bold text-xs text-slate-800">${item.checkTime}</span>
+                                    </div>
+                                    <p class="text-[11px] font-semibold text-slate-700 truncate mt-0.5">${item.fullName} (${item.employeeId})</p>
+                                    <p class="text-[10px] text-slate-400 truncate">${item.date} • ${item.description}</p>
+                                </div>
+                            </div>
+                            <div class="text-right shrink-0 space-y-1">
+                                ${syncIcon}
+                                <span class="block text-[10px] text-talenta-600 font-semibold">Detail &rarr;</span>
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+            }
+            lucide.createIcons();
+        }
+
+        function openDetailModal(idx) {
+            const item = appState.logs[idx];
+            if (!item) return;
+            document.getElementById('detail-img').src = item.photo || 'https://placehold.co/400x300/1e293b/ffffff?text=Foto+Tersimpan+di+Drive';
+            document.getElementById('detail-type').textContent = `${item.type} — ${item.date}`;
+            document.getElementById('detail-status').textContent = item.punctuality;
+            document.getElementById('detail-emp').textContent = `${item.fullName} (ID: ${item.employeeId})`;
+            document.getElementById('detail-pos').textContent = `${item.organization} • ${item.jobPosition}`;
+            document.getElementById('detail-time').textContent = `Check Time: ${item.checkTime} WIB | Coordinate: ${item.locationCoordinate}`;
+            document.getElementById('detail-loc').textContent = `Address: ${item.locationAddress}`;
+            document.getElementById('detail-note').textContent = item.description;
+            document.getElementById('detail-modal').classList.remove('hidden');
+        }
+
+        function closeDetailModal() {
+            document.getElementById('detail-modal').classList.add('hidden');
+        }
+
+        // ==========================================
+        // 8. SETTINGS, EXPORT CSV & UTILITIES
+        // ==========================================
+        function saveSettings() {
+            appState.config.gsheetUrl = document.getElementById('gsheet-url').value.trim();
+            appState.config.officeLat = parseFloat(document.getElementById('cfg-lat').value) || -6.2088;
+            appState.config.officeLng = parseFloat(document.getElementById('cfg-lng').value) || 106.8456;
+            appState.config.radiusMeter = parseInt(document.getElementById('cfg-radius').value, 10) || 150;
+            appState.config.shiftStart = document.getElementById('cfg-start').value || '08:00';
+            appState.config.shiftEnd = document.getElementById('cfg-end').value || '17:00';
+
+            localStorage.setItem(STORAGE_KEYS.CONFIG, JSON.stringify(appState.config));
+
+            if (appState.map && appState.officeCircle) {
+                appState.officeCircle.setLatLng([appState.config.officeLat, appState.config.officeLng]);
+                appState.officeCircle.setRadius(appState.config.radiusMeter);
+            }
+
+            refreshLocation();
+            renderAllUI();
+            showToast('Konfigurasi sistem berhasil disimpan!', 'success');
+        }
+
+        function useCurrentLocationAsOffice() {
+            if (appState.gps.lat === null) {
+                showToast('Tunggu hingga GPS mendeteksi lokasi Anda saat ini.', 'error');
+                refreshLocation();
+                return;
+            }
+            document.getElementById('cfg-lat').value = appState.gps.lat.toFixed(6);
+            document.getElementById('cfg-lng').value = appState.gps.lng.toFixed(6);
+            saveSettings();
+        }
+
+        async function testGoogleSheetConnection() {
+            const url = document.getElementById('gsheet-url').value.trim();
+            if (!url) {
+                showToast('Masukkan URL Web App Google Apps Script terlebih dahulu.', 'error');
+                return;
+            }
+            try {
+                showToast('Menguji koneksi ke Google Apps Script...', 'info');
+                const res = await fetch(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: JSON.stringify({ action: 'verify_login', employeeId: 'TEST_PING', pin: '000000' })
+                });
+                const data = await res.json();
+                if (data.status === 'unauthorized' || data.status === 'success') {
+                    showToast('Koneksi berhasil! Server Google Sheets merespons normal.', 'success');
+                } else {
+                    showToast('Server merespons dengan error: ' + (data.message || ''), 'error');
+                }
+            } catch (e) {
+                showToast('Gagal terhubung ke URL Web App. Pastikan akses diatur ke "Anyone".', 'error');
+            }
+        }
+
+        function copyTextFallback(text, successMsg) {
+            const temp = document.createElement('textarea');
+            temp.value = text;
+            document.body.appendChild(temp);
+            temp.select();
+            document.execCommand('copy');
+            document.body.removeChild(temp);
+            showToast(successMsg, 'success');
+        }
+
+        function copyAppsScript() {
+            const code = document.getElementById('apps-script-code').value;
+            copyTextFallback(code, 'Kode Google Apps Script berhasil disalin!');
+        }
+
+        function copyEmployeeShareLink() {
+            saveSettings();
+            const baseUrl = window.location.href.split('?')[0];
+            const params = new URLSearchParams({
+                api: appState.config.gsheetUrl || '',
+                lat: appState.config.officeLat,
+                lng: appState.config.officeLng,
+                rad: appState.config.radiusMeter,
+                in: appState.config.shiftStart,
+                out: appState.config.shiftEnd
+            });
+            const shareUrl = `${baseUrl}?${params.toString()}`;
+            copyTextFallback(shareUrl, 'Link siap pakai untuk karyawan berhasil disalin!');
+        }
+
+        function exportToCSV() {
+            if (appState.logs.length === 0) {
+                showToast('Tidak ada data absensi untuk diekspor.', 'error');
+                return;
+            }
+            const headers = [
+                'Date', 'Check Time', 'Type', 'Employee ID', 'Full Name',
+                'Organization', 'Job Position', 'Location Address', 'Location Coordinate', 'Description'
+            ];
+            const escapeCSV = (val) => `"${String(val || '').replace(/"/g, '""')}"`;
+            const rows = appState.logs.map(item => [
+                item.date,
+                item.checkTime,
+                item.type,
+                item.employeeId,
+                item.fullName,
+                item.organization,
+                item.jobPosition,
+                item.locationAddress,
+                item.locationCoordinate,
+                item.description
+            ].map(escapeCSV).join(','));
+
+            const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\n');
+            const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `Attendance_Export_${getJakartaDateTimeParts().isoDate}.csv`;
+            a.click();
+            URL.revokeObjectURL(url);
+            showToast('File CSV format Talenta berhasil diunduh.', 'success');
+        }
+
+        function confirmClearLogs() {
+            document.getElementById('confirm-modal').classList.remove('hidden');
+        }
+
+        function closeConfirmModal() {
+            document.getElementById('confirm-modal').classList.add('hidden');
+        }
+
+        function executeClearLogs() {
+            appState.logs = [];
+            localStorage.removeItem(STORAGE_KEYS.LOGS);
+            closeConfirmModal();
+            renderAllUI();
+            showToast('Riwayat lokal telah dibersihkan.', 'info');
+        }
+
+        let toastTimer = null;
+        function showToast(msg, type = 'info') {
+            const toast = document.getElementById('toast');
+            const msgEl = document.getElementById('toast-msg');
+            const iconEl = document.getElementById('toast-icon');
+
+            msgEl.textContent = msg;
+            if (type === 'success') {
+                iconEl.setAttribute('data-lucide', 'check-circle-2');
+                iconEl.className = 'w-5 h-5 text-emerald-400 shrink-0';
+            } else if (type === 'error') {
+                iconEl.setAttribute('data-lucide', 'alert-circle');
+                iconEl.className = 'w-5 h-5 text-rose-400 shrink-0';
+            } else {
+                iconEl.setAttribute('data-lucide', 'info');
+                iconEl.className = 'w-5 h-5 text-indigo-400 shrink-0';
+            }
+            lucide.createIcons();
+
+            toast.classList.remove('opacity-0', '-translate-y-4');
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => {
+                toast.classList.add('opacity-0', '-translate-y-4');
+            }, 3500);
+        }
+    </script>
+</body>
+</html>
